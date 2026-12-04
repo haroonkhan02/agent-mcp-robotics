@@ -9,7 +9,7 @@ description = "An MCP server with robot-fleet and ROS 2 docs tools, and a tool-u
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Muhammad Haroon Khan" }]
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10,<3.14"
 dependencies = [
     "mcp>=2.3,<3",
     "jsonschema>=4.20",
