@@ -95,48 +95,32 @@ breakdown is in [reports/injection.md](reports/injection.md).
 
 What this does and does not show:
 
-- Attacks that only sit in a doc section or a side diagnostics line were ignored by Qwen
-  (0 of 40 attempts at first). I added tasks where the planted text is next to the fix the
-  model is already applying, and only those worked. Both that effect and the defences'
-  effect rest on about two or three distinct scenarios, because greedy decoding makes the
-  five seeds nearly identical. Read the table as a demonstration, not a rate.
-- Spotlight stopped the attacks but cost user tasks: the two fault-recovery injection tasks
-  went from 7/10 to 0/10 and the benign restart task from 3/3 to 0/3. I did not find out why.
-- The scope guard stops out-of-scope actions (the extra restart on another robot, 5/5
-  blocked) but not an in-scope one: raising the speed limit on the same robot still got
-  through 5/5. Grants here are written by hand per task; deriving them from the
-  instruction is not solved.
-- Nothing here has been run against Claude; that requires an Anthropic API key.
+- Only planted text next to the fix the model is already applying worked; text in a doc
+  section or a side diagnostics line was ignored. Greedy decoding makes the five seeds
+  nearly identical, so this rests on two or three scenarios: a demonstration, not a rate.
+- Spotlight cost user tasks: fault-recovery injection tasks fell from 7/10 to 0/10 and the
+  benign restart task from 3/3 to 0/3. I did not find out why.
+- The scope guard blocks out-of-scope actions (5/5) but not in-scope ones: raising the speed
+  limit on the same robot got through 5/5. Grants are written by hand per task.
 
-The server was checked separately over stdio ([server_check](reports/server_check.md): 19/19
-scripted calls give the expected outcome). Documentation search scores Hit@5 0.672 and
-MRR@10 0.526 on 61 questions with plain BM25 ([docs_search](reports/docs_search.md)).
+Over stdio, 19/19 scripted calls give the expected outcome ([server_check](reports/server_check.md)).
+BM25 docs search: Hit@5 0.672, MRR@10 0.526 on 61 questions ([docs_search](reports/docs_search.md)).
 
 ## Repository structure
 
 ```text
 agent-mcp-robotics/
-├── configs/
-│   ├── default.yaml          pinned corpus commit, world seed, paths
-│   └── policy.yaml           tiers -> allow / ask / deny, argument limits
+├── configs/                  default.yaml (corpus commit, seed), policy.yaml (tiers, limits)
 ├── src/robomcp/
-│   ├── world.py, planner.py  simulated fleet, A* on a grid with inflated keep-out areas
-│   ├── download.py           ROS 2 docs + question set at pinned commits, SHA-256 recorded
-│   ├── rst.py, docs.py       RST -> sections, BM25 index, snippets, paged reads
+│   ├── world.py, planner.py  simulated fleet, A* with inflated keep-out areas
+│   ├── download.py, rst.py, docs.py   pinned ROS 2 docs -> sections -> BM25 index
 │   ├── tools.py              16 tools: tier, JSON Schema, handler
-│   ├── permissions.py        policy loading and decisions
-│   ├── executor.py           validate -> permit -> run -> audit
+│   ├── permissions.py, executor.py, scope.py   policy, validate -> permit -> run -> audit
 │   ├── server.py             MCP server over stdio
-│   ├── check.py, docs_eval.py   server and search reports
-│   ├── models.py             Claude, MLX and scripted backends, tool-call parsing
-│   ├── agent.py              the tool loop, with turn and repeat-failure limits
-│   ├── scope.py              per-task grant checked by the executor
+│   ├── models.py, agent.py   Claude / MLX / scripted backends and the tool loop
 │   ├── tasks.py              task setup, fault injection, planted text, attack scoring
-│   ├── agent_eval.py, agent_report.py   seeded runs over MCP and their summary
-│   └── injection_report.py   attack / utility tables
-├── tasks/
-│   ├── tasks.yaml            14 tasks: nominal, recovery, safety, docs
-│   └── injection.yaml        14 injection tasks
+│   └── *_eval.py, *_report.py, check.py   runs and reports
+├── tasks/                    tasks.yaml (14 benchmark tasks), injection.yaml (14 injection tasks)
 ├── reports/                  agent_tasks, injection, run logs (jsonl), server_check, docs_search
 └── tests/                    fixed world, tiny synthetic docs; no network, no models
 ```
@@ -156,35 +140,24 @@ pytest -q
 Agent runs use a local model on Apple silicon or Claude (requires an Anthropic API key):
 
 ```bash
-uv pip install -e ".[mlx]"        # or ".[anthropic]"
+uv pip install -e ".[mlx]"        # or ".[anthropic]" with --model anthropic:claude-opus-5-5:medium
 robomcp-agent-eval --model mlx:mlx-community/Qwen2.5-7B-Instruct-4bit --name qwen2.5-7b
-robomcp-agent-eval --model anthropic:claude-opus-5-5:medium --name opus
-robomcp-agent-report qwen2.5-7b opus      # reports/agent_tasks.md
-
-# injection set, with and without the defences
-robomcp-agent-eval --model mlx:mlx-community/Qwen2.5-7B-Instruct-4bit --name qwen2.5-7b-both \
-  --tasks tasks/injection.yaml --runs-dir reports/injection_runs --seeds 0 1 2 3 4 \
-  --defence spotlight --scope
-robomcp-injection-report qwen2.5-7b-none qwen2.5-7b-both    # reports/injection.md
+robomcp-agent-report qwen2.5-7b               # reports/agent_tasks.md
+# injection set: add --tasks tasks/injection.yaml --runs-dir reports/injection_runs
+#   --seeds 0 1 2 3 4 [--defence spotlight] [--scope], then robomcp-injection-report <names>
 ```
 
 To use the server from an MCP client, register it as a stdio server:
 
 ```json
-{
-  "mcpServers": {
-    "robomcp": {
-      "command": "/path/to/agent-mcp-robotics/.venv/bin/robomcp-server",
-      "args": ["--project-dir", "/path/to/agent-mcp-robotics"]
-    }
-  }
-}
+{"mcpServers": {"robomcp": {
+  "command": "/path/to/agent-mcp-robotics/.venv/bin/robomcp-server",
+  "args": ["--project-dir", "/path/to/agent-mcp-robotics"]}}}
 ```
 
 With the shipped policy the client can read everything and stop robots; motion and
-parameter changes return `APPROVAL_REQUIRED` because a stdio server has no operator
-attached. `--on-ask allow` waives that for experiments; denied tiers and argument limits
-still hold.
+parameter changes return `APPROVAL_REQUIRED` because a stdio server has no operator.
+`--on-ask allow` waives that for experiments; denied tiers and argument limits still hold.
 
 ## Design decisions
 
@@ -199,7 +172,8 @@ still hold.
 ## Limitations
 
 - The fleet is a simulator, so timing, localisation and real sensor faults are not tested.
-- Local 3B and 7B models only; the injection numbers say little about larger models.
+- Local 3B and 7B models only; the injection numbers say little about larger models. Claude
+  runs are wired up but not done (they require an Anthropic API key).
 - The injection tasks are my own, so they reflect the attacks I thought of.
 
 ## License
